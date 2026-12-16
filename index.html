@@ -73,14 +73,17 @@
     .button { display: inline-block; padding: 9px 14px; color: #fff; background: var(--blue); text-decoration: none; font-size: 13px; font-weight: 600; }
     .button:hover { background: var(--blue-dark); }
     .button.secondary { color: var(--blue-dark); background: var(--blue-light); border: 1px solid #cbdcf0; }
-    .pdf-frame { width: 100%; height: 650px; border: 1px solid var(--line); }
+    .pdf-status { margin: 0 0 12px; color: var(--muted); font-size: 13px; }
+    .pdf-pages { display: flex; flex-direction: column; gap: 16px; }
+    .pdf-page { margin: 0; overflow: hidden; border: 1px solid var(--line); background: #fff; }
+    .pdf-page canvas { display: block; width: 100%; height: auto; background: #fff; }
+    .pdf-error { padding: 14px; border: 1px solid var(--line); background: var(--blue-light); color: var(--ink); font-size: 14px; }
     footer { padding: 20px 0 32px; color: var(--muted); border-top: 1px solid var(--line); font-size: 12px; }
     @media (max-width: 700px) {
       .shell { width: min(var(--max), calc(100% - 28px)); }
       .intro { padding-top: 36px; }
       .gallery-grid, .video-grid { grid-template-columns: 1fr; }
       .gallery-grid img { height: 250px; }
-      .pdf-frame { height: 500px; }
     }
   </style>
 </head>
@@ -110,7 +113,7 @@
       <div class="video-grid">
         <article class="video-card">
           <video controls preload="metadata" playsinline>
-            <source src="images/Weight_Demo.mp4" type="video/mp4">
+            <source src="images/Wight_Demo.mp4" type="video/mp4">
             Your browser does not support embedded MP4 video.
           </video>
           <div class="video-copy">Weight demo</div>
@@ -143,7 +146,11 @@
         <a class="button" href="images/ME480_Final_Report.pdf" target="_blank" rel="noopener">Open report</a>
         <a class="button secondary" href="images/ME480_Final_Report.pdf" download>Download PDF</a>
       </div>
-      <iframe class="pdf-frame" src="images/ME480_Final_Report.pdf#view=FitH" title="ME 480 final project report PDF"></iframe>
+      <p class="pdf-status" id="pdf-status" role="status">Loading report pages...</p>
+      <div class="pdf-pages" id="pdf-pages" aria-label="Final report pages"></div>
+      <p class="pdf-error" id="pdf-error" role="alert" hidden>
+        The report pages could not be displayed here. You can still use the Open report or Download PDF links above.
+      </p>
     </section>
   </main>
 
@@ -151,6 +158,7 @@
     <div class="shell">ME 480 Final Project &nbsp;|&nbsp; Brig Johnson &amp; Kai Mitchell</div>
   </footer>
 
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
   <script>
     document.querySelectorAll('video').forEach((video) => {
       video.addEventListener('play', () => {
@@ -159,6 +167,96 @@
         });
       });
     });
+
+    async function displayReportPages() {
+      const reportUrl = 'images/ME480_Final_Report.pdf';
+      const pagesContainer = document.getElementById('pdf-pages');
+      const status = document.getElementById('pdf-status');
+      const error = document.getElementById('pdf-error');
+
+      try {
+        if (!window.pdfjsLib) {
+          throw new Error('PDF renderer did not load.');
+        }
+
+        pdfjsLib.GlobalWorkerOptions.workerSrc =
+          'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+
+        const pdf = await pdfjsLib.getDocument(reportUrl).promise;
+        status.textContent = `${pdf.numPages} pages. Scroll down to read the report.`;
+
+        const pageRecords = [];
+        const observer = new IntersectionObserver((entries) => {
+          entries.forEach((entry) => {
+            if (!entry.isIntersecting) return;
+            const record = pageRecords[Number(entry.target.dataset.pageIndex)];
+            observer.unobserve(entry.target);
+            renderPage(record).catch(showError);
+          });
+        }, { rootMargin: '900px 0px' });
+
+        async function renderPage(record) {
+          if (record.rendered || record.rendering) return;
+          record.rendering = true;
+
+          const baseViewport = record.page.getViewport({ scale: 1 });
+          const availableWidth = Math.max(280, pagesContainer.clientWidth - 2);
+          const scale = availableWidth / baseViewport.width;
+          const viewport = record.page.getViewport({ scale });
+          const outputScale = Math.min(window.devicePixelRatio || 1, 2);
+          const canvas = record.canvas;
+          const context = canvas.getContext('2d', { alpha: false });
+
+          canvas.width = Math.ceil(viewport.width * outputScale);
+          canvas.height = Math.ceil(viewport.height * outputScale);
+          canvas.style.width = '100%';
+          canvas.style.height = 'auto';
+
+          await record.page.render({
+            canvasContext: context,
+            viewport,
+            transform: outputScale === 1 ? null : [outputScale, 0, 0, outputScale, 0, 0]
+          }).promise;
+
+          record.rendering = false;
+          record.rendered = true;
+        }
+
+
+        for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
+          const page = await pdf.getPage(pageNumber);
+          const baseViewport = page.getViewport({ scale: 1 });
+          const initialWidth = Math.max(280, pagesContainer.clientWidth - 2);
+          const initialViewport = page.getViewport({ scale: initialWidth / baseViewport.width });
+          const wrapper = document.createElement('div');
+          const canvas = document.createElement('canvas');
+
+          wrapper.className = 'pdf-page';
+          wrapper.dataset.pageIndex = String(pageRecords.length);
+          wrapper.setAttribute('aria-label', `Report page ${pageNumber}`);
+          canvas.width = Math.ceil(initialViewport.width);
+          canvas.height = Math.ceil(initialViewport.height);
+          canvas.setAttribute('aria-label', `Page ${pageNumber} of ${pdf.numPages}`);
+          wrapper.appendChild(canvas);
+          pagesContainer.appendChild(wrapper);
+
+          const record = { page, canvas, rendered: false, rendering: false };
+          pageRecords.push(record);
+          observer.observe(wrapper);
+        }
+      } catch (exception) {
+        console.error('Unable to render the PDF report:', exception);
+        status.hidden = true;
+        error.hidden = false;
+      }
+
+      function showError() {
+        status.hidden = true;
+        error.hidden = false;
+      }
+    }
+
+    displayReportPages();
   </script>
 </body>
 </html>
